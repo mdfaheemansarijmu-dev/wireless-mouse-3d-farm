@@ -1,1 +1,100 @@
+name: Parallel 3D Render Farm (5x CPU)
 
+on:
+  workflow_dispatch:
+    inputs:
+      samples:
+        description: "Cycles samples per frame (12=fast, 16=balanced, 32=high)"
+        required: false
+        default: "12"
+      test_mode:
+        description: "Run fast FFmpeg smoke test instead of Blender (true/false)"
+        required: false
+        default: "false"
+
+jobs:
+  audio_plan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          pip install -q edge-tts
+      - run: python render_farm_ci.py plan
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audio-plan
+          path: build/
+
+  render_parts:
+    needs: audio_plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part_id: [part_01, part_02, part_03, part_04, part_05]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/download-artifact@v4
+        with:
+          name: audio-plan
+          path: build/
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg wget xz-utils libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libglib2.0-0 libsm6 libxext6 libxkbcommon0
+      - id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: /opt/blender-4.2.5-linux-x64
+          key: blender-4.2.5-linux-x64
+      - if: steps.cache-blender.outputs.cache-hit != 'true' && inputs.test_mode != 'true'
+        run: |
+          wget -q https://download.blender.org/release/Blender4.2/blender-4.2.5-linux-x64.tar.xz -O /tmp/blender.tar.xz
+          sudo mkdir -p /opt
+          sudo tar -xf /tmp/blender.tar.xz -C /opt
+          rm -f /tmp/blender.tar.xz
+      - env:
+          TEST_MODE: ${{ inputs.test_mode }}
+          SAMPLES: ${{ inputs.samples }}
+        run: |
+          if [ "$TEST_MODE" = "true" ]; then
+            python render_farm_ci.py render --part "${{ matrix.part_id }}" --test
+          else
+            sudo ln -sf /opt/blender-4.2.5-linux-x64/blender /usr/local/bin/blender
+            python render_farm_[invalid URL] render --part "${{ matrix.part_id }}" --samples "${SAMPLES:-12}"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clip-${{ matrix.part_id }}
+          path: build/parts/${{ matrix.part_id }}.mp4
+
+  merge_final:
+    needs: [audio_plan, render_parts]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+      - uses: actions/download-artifact@v4
+        with:
+          name: audio-plan
+          path: build/
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: clip-*
+          path: build/parts/
+          merge-multiple: true
+      - run: python render_farm_[invalid URL] merge
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FINAL_VIDEO
+          path: build/FINAL_VIDEO.mp4
